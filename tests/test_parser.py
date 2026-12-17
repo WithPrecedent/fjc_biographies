@@ -20,9 +20,10 @@ FLAGS = [
 def table() -> pd.DataFrame:
     """Returns the roster of the invented judges, labeled by court."""
     files = tables()
-    return fjc_biographies.build_roster(
-        files['service'], files['demographics'], files['career']).set_index(
-            'court', drop = False)
+    roster = fjc_biographies.build_roster(
+        files['service'], files['demographics'], files['career'])
+    return fjc_biographies.ParseCareer().parse(roster).set_index(
+        'court', drop = False)
 
 
 def test_tidy_names_and_types() -> None:
@@ -223,60 +224,38 @@ def test_build_roster_missing_columns() -> None:
         fjc_biographies.build_roster(files['service'], files['demographics'], files['career'].drop(columns = 'nid'))
 
 
-def test_code_careers() -> None:
-    career = tables()['career']
-    flags = fjc_biographies.code_careers(career)
-    assert flags.index.name == 'nid'
-    assert list(flags.index) == [101, 102, 103, 104, 105, 113]
-    assert list(flags.columns) == FLAGS
-    assert (flags.dtypes == bool).all()
-    # Judges can be chosen, and a judge with no career has no flags.
-    chosen = fjc_biographies.code_careers(career, [104, 999, 104])
-    assert list(chosen.index) == [104, 999]
-    assert not chosen.loc[999].any()
+def test_parse_career() -> None:
+    files = tables()
+    roster = fjc_biographies.build_roster(
+        files['service'], files['demographics'], files['career'])
+    coded = fjc_biographies.ParseCareer().parse(roster.copy())
+    # The flags come after the career, and every other column is kept.
+    assert list(coded.columns) == [*roster.columns, *FLAGS]
+    assert (coded[FLAGS].dtypes == bool).all()
+    # A judge with no career has no flags, and keeps a missing career.
+    woods = coded[coded['nid'] == 106].iloc[0]
+    assert not woods[FLAGS].any() and pd.isna(woods['career'])
+    # The roster must have the careers.
+    with pytest.raises(KeyError, match = 'career'):
+        fjc_biographies.ParseCareer().parse(roster.drop(columns = 'career'))
 
 
-def test_code_careers_with_own_rulebook(tmp_path: pathlib.Path) -> None:
+def test_parse_career_with_own_rules(tmp_path: pathlib.Path) -> None:
     rules = tmp_path / 'careers.csv'
     rules.write_text(
         'target,variable,kind,pattern,value,ignorecase,dotall,note\n'
         'career,positions,count,\\d{4}-\\d{4},,FALSE,FALSE,\n'
-        'career,first_job,section,^[^\\n]*,,FALSE,FALSE,The first position\n'
         'career,kind,label,clerk,clerk,TRUE,FALSE,\n'
-        'career,kind,label,attorney,lawyer,TRUE,FALSE,\n'
-        'career,years,matches,\\d{4}-\\d{4},,FALSE,FALSE,\n', encoding = 'utf-8')
-    coded = fjc_biographies.code_careers(tables()['career'], [101, 102, 103, 106], rulebook = rules)
-    assert list(coded.columns) == ['positions', 'first_job', 'kind', 'years']
-    assert list(coded['positions']) == [2, 1, 1, 0]
-    # The positions are in the order of their sequence numbers.
-    assert coded.loc[101, 'first_job'].startswith('Law clerk')
-    assert list(coded['kind'][:2]) == ['clerk', 'lawyer']
-    assert coded['kind'][2:].isna().all()
-    assert coded.loc[101, 'years'] == ['1971-1973', '1973-1974']
-    # A roster gets the rulebook's fields in place of the built-in ones.
+        'career,kind,label,attorney,lawyer,TRUE,FALSE,\n', encoding = 'utf-8')
     files = tables()
-    table = fjc_biographies.build_roster(
-        files['service'], files['demographics'], files['career'], rulebook = rules)
-    assert 'prosecutor' not in table.columns
-    assert list(table.loc[table['nid'].isin([101, 106]), 'positions']) == [2, 0]
-
-
-def test_code_careers_sorts_positions() -> None:
-    career = tables()['career'].iloc[::-1]
-    book = fjc_biographies.Rulebook.create('employment')
-    coded = fjc_biographies.code_careers(career, rulebook = book)
-    assert list(coded.index) == [101, 102, 103, 104, 105, 113]
-
-
-def test_build_roster_rulebook_clash(tmp_path: pathlib.Path) -> None:
-    rules = tmp_path / 'clash.csv'
-    rules.write_text(
-        'target,variable,kind,pattern,ignorecase,dotall\n'
-        'career,party,flag,x,TRUE,FALSE\n', encoding = 'utf-8')
-    files = tables()
-    with pytest.raises(ValueError, match = 'party'):
-        fjc_biographies.build_roster(
-            files['service'], files['demographics'], files['career'], rulebook = rules)
+    roster = fjc_biographies.build_roster(
+        files['service'], files['demographics'], files['career'])
+    coded = fjc_biographies.ParseCareer().parse(roster, rules = rules)
+    assert 'prosecutor' not in coded.columns
+    by_nid = coded.drop_duplicates('nid').set_index('nid')
+    assert list(by_nid.loc[[101, 102, 103, 106], 'positions']) == [2, 1, 1, 0]
+    assert list(by_nid.loc[[101, 102], 'kind']) == ['clerk', 'lawyer']
+    assert pd.isna(by_nid.loc[103, 'kind'])
 
 
 def test_load(requests: list[str], tmp_path: pathlib.Path) -> None:
@@ -299,15 +278,15 @@ def test_load_all(requests: list[str]) -> None:
     assert len(requests) == 6
     assert list(loaded['other_service'].columns) == [
         'nid', 'sequence', 'judge_name', 'type', 'description']
-    roster = fjc_biographies.build_roster(
-        loaded['service'], loaded['demographics'], loaded['career'])
+    roster = fjc_biographies.ParseCareer().parse(fjc_biographies.build_roster(
+        loaded['service'], loaded['demographics'], loaded['career']))
     assert len(roster) == len(SERVICE)
     assert roster.loc[roster['nid'] == 104, 'supreme_court_clerk'].all()
 
 
-def test_roster_by_judge(table: pd.DataFrame) -> None:
+def test_reshape_by_judge(table: pd.DataFrame) -> None:
     roster = table.reset_index(drop = True)
-    judges = fjc_biographies.roster_by_judge(roster)
+    judges = fjc_biographies.ReshapeByJudge().shape(roster)
     # A row for each judge, in the order of the roster.
     assert list(judges['nid']) == list(dict.fromkeys(roster['nid']))
     assert judges['nid'].is_unique
@@ -344,24 +323,19 @@ def test_roster_by_judge(table: pd.DataFrame) -> None:
     assert judges['appointments'].sum() == len(roster)
 
 
-def test_roster_by_judge_has_every_appointment(table: pd.DataFrame) -> None:
+def test_reshape_by_appointment_undoes_it(table: pd.DataFrame) -> None:
     # Making a row for each appointment again gives back the roster.
     roster = table.reset_index(drop = True)
-    judges = fjc_biographies.roster_by_judge(roster)
-    fields = [c.removesuffix('_1') for c in judges.columns if c.endswith('_1')]
-    rows = []
-    for number in (1, 2):
-        part = judges[[c for c in judges.columns if not c[-2:] in ('_1', '_2')]].copy()
-        for field in fields:
-            part[field] = judges[f'{field}_{number}']
-        part['place'] = number
-        rows.append(part[part['court'].notna()])
-    back = pd.concat(rows).sort_values(['nid', 'place'], kind = 'stable')
-    back = back[list(roster.columns)].reset_index(drop = True)
+    judges = fjc_biographies.ReshapeByJudge().shape(roster)
+    back = fjc_biographies.ReshapeByAppointment().shape(judges)
     pd.testing.assert_frame_equal(
-        back.astype(str), roster.astype({'recess': 'boolean'}).astype(str))
+        back, roster.astype({'recess': 'boolean'}), check_dtype = False)
+    assert back['recess'].dtype == 'boolean'
+    # A roster in the form that a shaper makes is not changed.
+    assert fjc_biographies.ReshapeByJudge().shape(judges) is judges
+    assert fjc_biographies.ReshapeByAppointment().shape(roster) is roster
 
 
-def test_roster_by_judge_needs_a_roster() -> None:
+def test_reshape_by_judge_needs_a_roster() -> None:
     with pytest.raises(KeyError, match = 'a roster'):
-        fjc_biographies.roster_by_judge(pd.DataFrame({'nid': [1]}))
+        fjc_biographies.ReshapeByJudge().shape(pd.DataFrame({'nid': [1]}))

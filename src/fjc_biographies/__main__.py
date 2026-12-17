@@ -3,8 +3,9 @@
 Examples:
     python -m fjc_biographies
     fjc-biographies --update
-    fjc-biographies --rulebook my_careers.csv
+    fjc-biographies --rules my_careers.csv --names
     fjc-biographies --jcs --martin-quinn
+    fjc-biographies --jcs published
     fjc-biographies --martin-quinn ~/Downloads/justices.csv
     fjc-biographies --download-only --data-folder ~/data/fjc
 
@@ -41,8 +42,8 @@ def main(arguments: Sequence[str] | None = None) -> None:
             'Downloaded %s files in %.0fs.', len(files), time.time() - started)
         return
     files = biographies.run(
-        parsed.data_folder, update = parsed.update, rulebook = parsed.rulebook,
-        jcs = parsed.jcs, martin_quinn = parsed.martin_quinn,
+        parsed.data_folder, update = parsed.update, rules = parsed.rules,
+        names = parsed.names, jcs = parsed.jcs, martin_quinn = parsed.martin_quinn,
         scores_folder = parsed.scores_folder)
     logger.info(
         'Exported %s tables to %s in %.0fs.',
@@ -75,18 +76,26 @@ def _get_parser() -> argparse.ArgumentParser:
             'download the files again even if they were downloaded before, '
             'to get the judges and corrections the FJC has added since'))
     parser.add_argument(
-        '--rulebook',
-        default = 'employment',
+        '--rules',
+        default = None,
+        metavar = 'PATH',
         help = (
             "a CSV file of rules that make the roster's fields from judges' "
-            'careers, or the name of a built-in rulebook (default: '
-            '%(default)s)'))
+            "careers (default: fjc_biographies' instructions/employment.csv)"))
+    parser.add_argument(
+        '--names',
+        action = 'store_true',
+        help = "add a column for each way of writing each judge's name")
     parser.add_argument(
         '--jcs',
-        action = 'store_true',
+        nargs = '?',
+        const = 'computed',
+        default = False,
+        choices = ['computed', 'published'],
         help = (
             "add each appointment's Judicial Common Space score, computed by "
-            'the judicial-common-space package'))
+            'the judicial-common-space package, or with "published", the '
+            'published scores where there are any'))
     parser.add_argument(
         '--martin-quinn',
         nargs = '?',

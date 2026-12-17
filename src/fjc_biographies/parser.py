@@ -18,25 +18,26 @@ import fjc_biographies
 tables = fjc_biographies.load_all()
 roster = fjc_biographies.build_roster(
     tables['service'], tables['demographics'], tables['career'])
-by_judge = fjc_biographies.roster_by_judge(roster)
 ```
 
-`roster_by_judge` organizes the same roster with a row for each judge.
+The roster is the starting point of fjc_biographies' techniques (see
+`ReshapeByJudge`, `ParseCareer`, `AddNameVariations`, and the rest), which
+`amos` can apply to it:
 
-The fields that a roster has about judges' careers are made by a rulebook
-(see `rules`): the "employment" rulebook in fjc_biographies' "instructions"
-folder, unless another is named. It is a CSV file, so fields can be added or
-changed in a spreadsheet, without changing fjc_biographies.
+```python
+import amos
+
+roster = amos.Dataset.create(roster)
+roster = fjc_biographies.ParseCareer().apply(roster)
+by_judge = fjc_biographies.ReshapeByJudge().apply(roster)
+```
 
 Contents:
     build_roster: makes a table with a row for each court that each judge has
         served on.
-    code_careers: makes fields from judges' professional careers with a
-        rulebook.
     load: returns the tidy table of one of the FJC's files.
     load_all: returns the tidy tables of all of the FJC's files.
     read: returns the tidy table of a CSV file of the directory.
-    roster_by_judge: returns a roster with one row for each judge.
     tidy: returns a table of the directory with names, missing values, and
         types that are easy to use.
 
@@ -52,7 +53,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
-from . import downloader, names, options, rules
+from . import downloader, options
 
 _APPEALS: str = 'U.S. Court of Appeals'
 # The columns of an appointment, which a judge who was reassigned to another
@@ -60,14 +61,6 @@ _APPEALS: str = 'U.S. Court of Appeals'
 _APPOINTMENT: tuple[str, ...] = (
     'appointing_president', 'party_of_appointing_president', 'aba_rating',
     'recess_appointment_date', 'senate_vote_type', 'ayes_nays')
-# The columns of a roster that describe one of a judge's appointments (and
-# so can differ between a judge's rows), in the order that `roster_by_judge`
-# numbers them. Every other column describes the judge.
-_BY_APPOINTMENT: tuple[str, ...] = (
-    'sequence', 'court', 'court_type', 'circuit_num', 'start_date',
-    'end_date', 'senior_date', 'start_year', 'end_year', 'senior_year',
-    'president', 'party', 'aba_rating', 'recess', 'senate_vote', 'jcs',
-    'mq_first', 'mq_last', 'mq_mean', 'mq_terms')
 _CIRCUIT: re.Pattern[str] = re.compile(r'for the (.+) Circuit\s*$')
 # "Middle District of Georgia" and "Districts of North Carolina" both end
 # with the state, which any note in parentheses follows.
@@ -92,9 +85,7 @@ _YEARS: frozenset[str] = frozenset({
 def build_roster(
     service: pd.DataFrame | pathlib.Path | str,
     demographics: pd.DataFrame | pathlib.Path | str,
-    career: pd.DataFrame | pathlib.Path | str | None = None,
-    *,
-    rulebook: rules.Rulebook | pathlib.Path | str = 'employment') -> pd.DataFrame:
+    career: pd.DataFrame | pathlib.Path | str | None = None) -> pd.DataFrame:
     """Makes a table with a row for each court that each judge has served on.
 
     The table has these columns:
@@ -104,7 +95,6 @@ def build_roster(
     | `nid` | The FJC's number for the judge. |
     | `judge` | The judge's name, as the FJC reports it. |
     | `last_name`, `first_name`, `middle_name`, `suffix` | Its parts. |
-    | `name_first_middle_last`, ... | The name written in each of the ways that `names.permutations` writes it, for matching it against other sources: with and without the middle name or its initial and the suffix, and with the letters that the FJC puts in square brackets kept or replaced with a period (see `names`). |
     | `sequence` | The FJC's number for the order of the appointment among the judge's, which identifies it with `nid`. |
     | `court`, `court_type` | The court's name and its type. |
     | `circuit_num` | The number of the court's circuit: its own for a court of appeals (12 for the D.C. Circuit and 13 for the Federal Circuit), or for a district court, that of its state now. Missing for other courts. |
@@ -125,22 +115,18 @@ def build_roster(
 
     If `career` is passed, the judge's professional career is the column
     "career", with each position on its own line, in order. It is the text
-    that the rules search, so the fields made from it can be checked
-    against it. Each variable that `rulebook` makes from the career (see
-    `code_careers`) is a column after it. The "employment" rulebook makes
-    "prosecutor", "public_defender", "law_clerk", "supreme_court_clerk",
-    "solicitor_general", and "law_professor". "career" is missing for a
-    judge with no career in the file.
+    that `ParseCareer` searches, so the fields made from it can be checked
+    against it. "career" is missing for a judge with no career in the file.
+
+    The ways of writing each judge's name are added by `AddNameVariations`,
+    and the fields of the judge's career by `ParseCareer`.
 
     Args:
         service: the file of federal judicial service, as a path, the table
             that was read from it, or its tidy table.
         demographics: the file of demographics, in any of those forms.
         career: the file of professional careers, in any of those forms.
-            Defaults to None, in which case no careers are coded.
-        rulebook: the rules that code the careers: a rulebook, or the name of
-            a built-in rulebook or the path of a CSV file. Defaults to
-            "employment".
+            Defaults to None, in which case there is no "career".
 
     Returns:
         The table, sorted by judge and then by the order of the judge's
@@ -149,8 +135,7 @@ def build_roster(
     Raises:
         KeyError: if a file lacks a column that is needed.
         ValueError: if the file of demographics has more than one row for a
-            judge, or a variable of `rulebook` has the name of a column of
-            the table.
+            judge.
 
     """
     served = _table(service)
@@ -218,70 +203,13 @@ def build_roster(
             dtype = 'Float64'),
         'woman': gender.astype('boolean'),
         'minority': (race != 'White').astype('boolean').mask(race.isna())})
-    roster = names.add_permutations(roster)
     if career is not None:
         positions = _table(career)
         _require(
             positions, ['nid', 'position'], 'the file of professional careers')
         roster['career'] = roster['nid'].map(_histories(positions)).astype(
             'str')
-        coded = code_careers(positions, roster['nid'], rulebook = rulebook)
-        clashes = [c for c in coded.columns if c in roster.columns]
-        if clashes:
-            message = (
-                f'the rulebook makes {clashes}, which are columns of the '
-                f'roster already: rename them in the rulebook')
-            raise ValueError(message)
-        roster = roster.merge(
-            coded, left_on = 'nid', right_index = True, how = 'left')
     return roster
-
-
-def code_careers(
-    career: pd.DataFrame | pathlib.Path | str,
-    nids: Iterable[int] | None = None,
-    *,
-    rulebook: rules.Rulebook | pathlib.Path | str = 'employment') -> pd.DataFrame:
-    """Makes fields from judges' professional careers with a rulebook.
-
-    Each judge's positions are put in order, one on each line, as the section
-    of text "career", which the rules of `rulebook` search (see `rules`).
-    Each variable that the rules make is a field. The "employment" rulebook (in
-    fjc_biographies' "instructions" folder) makes a flag for each of six
-    kinds of positions: "prosecutor", "public_defender", "law_clerk",
-    "supreme_court_clerk", "solicitor_general", and "law_professor".
-
-    Args:
-        career: the file of professional careers, as a path, the table that
-            was read from it, or its tidy table.
-        nids: the numbers of the judges to code. A judge with no career in
-            the file gets what the rules make of no text (a flag is False, a
-            count is 0, and a label is missing). Defaults to None, in which
-            case the judges in `career` are coded.
-        rulebook: the rules: a rulebook, or the name of a built-in rulebook
-            or the path of a CSV file or a folder of them. Defaults to
-            "employment".
-
-    Returns:
-        A table with a column for each variable of the rulebook, in order,
-            labeled by the judges' numbers ("nid").
-
-    Raises:
-        KeyError: if `career` lacks a column that is needed.
-
-    """
-    positions = _table(career)
-    _require(positions, ['nid', 'position'], 'the file of professional careers')
-    book = rules.Rulebook.create(rulebook)
-    histories = _histories(positions)
-    judges = (
-        list(histories.index) if nids is None
-        else list(dict.fromkeys(int(nid) for nid in nids)))
-    coded = [
-        book.apply({'career': histories.get(nid, '')}) for nid in judges]
-    return pd.DataFrame(
-        coded, index = pd.Index(judges, name = 'nid', dtype = 'Int64'),
-        columns = book.variables)
 
 
 def load(
@@ -354,59 +282,6 @@ def read(path: pathlib.Path | str, **kwargs: Any) -> pd.DataFrame:
     except UnicodeDecodeError:
         table = pd.read_csv(path, encoding = 'cp1252', **settings)
     return tidy(table)
-
-
-def roster_by_judge(roster: pd.DataFrame) -> pd.DataFrame:
-    """Returns a roster with one row for each judge.
-
-    A roster made by `build_roster` has a row for each appointment: each
-    court that each judge has served on. This is the same information
-    organized by judge, as the FJC's own "organized by judge" export is. The
-    columns that describe the judge (such as the judge's name, "birth_year",
-    "woman", and the fields of the judge's career) are given once.
-    "appointments" is how many courts the judge has served on. Then the
-    columns that describe an appointment (such as "court", "start_date", and
-    "party") are given for each, numbered in the order of the judge's
-    service: "court_1", "start_date_1", ..., "court_2", and so on. They are
-    missing for a judge with fewer appointments than the most that any
-    judge has.
-
-    Args:
-        roster: a roster with a row for each appointment, as `build_roster`
-            makes it, in the order of each judge's service.
-
-    Returns:
-        The roster with a row for each judge, in the order that the judges
-            first appear in `roster`.
-
-    Raises:
-        KeyError: if `roster` lacks "nid" or "court".
-
-    """
-    _require(roster, ['nid', 'court'], 'a roster')
-    roster = roster.dropna(subset = ['nid']).reset_index(drop = True)
-    fields = [c for c in _BY_APPOINTMENT if c in roster.columns]
-    personal = [c for c in roster.columns if c not in _BY_APPOINTMENT]
-    judges = roster[personal].drop_duplicates('nid').set_index('nid')
-    judges.insert(
-        len(judges.columns), 'appointments',
-        roster.groupby('nid').size().reindex(judges.index).astype('int64'))
-    place = roster.groupby('nid').cumcount() + 1
-    # A boolean column gets missing values for the judges with fewer
-    # appointments, so it is made one that can have them.
-    appointed = roster[fields].astype({
-        c: 'boolean' for c in fields if roster[c].dtype == bool})
-    # `pivot_table` would aggregate each cell, which loses text and types, so
-    # each judge's appointments are unstacked instead.
-    indexed = appointed.set_index([roster['nid'], place.rename('place')])
-    wide = pd.DataFrame(indexed.unstack('place'))  # noqa: PD010
-    numbered = [
-        (field, number) for number in range(1, int(place.max() or 0) + 1)
-        for field in fields]
-    wide = wide.reindex(columns = pd.MultiIndex.from_tuples(numbered))
-    wide.columns = [f'{field}_{number}' for field, number in numbered]
-    return pd.concat(
-        [judges, wide.reindex(judges.index)], axis = 1).reset_index()
 
 
 def tidy(table: pd.DataFrame) -> pd.DataFrame:

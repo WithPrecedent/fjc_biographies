@@ -6,6 +6,7 @@ import logging
 import pathlib
 from typing import Any
 
+import amos
 import judicial_common_space as jcs
 import pandas as pd
 import pytest
@@ -107,7 +108,7 @@ def test_add_martin_quinn(requests: list[str], roster: pd.DataFrame, martin_quin
 
 def test_martin_quinn_by_judge(requests: list[str], roster: pd.DataFrame, martin_quinn: pathlib.Path) -> None:
     scored = fjc_biographies.add_martin_quinn(roster, martin_quinn = martin_quinn)
-    judges = fjc_biographies.roster_by_judge(scored).set_index('nid')
+    judges = fjc_biographies.ReshapeByJudge().shape(scored).set_index('nid')
     # The scores describe an appointment, so they are numbered.
     assert judges.loc[112, 'mq_mean_1'] == 1.0
     assert 'mq_mean' not in judges.columns
@@ -193,14 +194,14 @@ def test_run_with_scores(
     paths = fjc_biographies.run(tmp_path / 'out', jcs = True, martin_quinn = martin_quinn)
     assert paths['martin_quinn_terms'] == tmp_path / 'out' / 'martin_quinn_terms.csv'
     assert len(pd.read_csv(paths['martin_quinn_terms'])) == 4
-    roster = pd.read_csv(paths['roster_by_appointment'])
+    roster = pd.read_csv(paths['judge_appointment_roster'])
     assert {'jcs', *MQ_COLUMNS} <= set(roster.columns)
-    judges = pd.read_csv(paths['roster_by_judge'])
+    judges = pd.read_csv(paths['judge_roster'])
     assert {'jcs_1', 'mq_mean_1', 'jcs_2'} <= set(judges.columns)
     # The scores are optional.
     plain = fjc_biographies.run(tmp_path / 'plain')
     assert 'martin_quinn_terms' not in plain
-    assert 'jcs' not in pd.read_csv(plain['roster_by_appointment']).columns
+    assert 'jcs' not in pd.read_csv(plain['judge_appointment_roster']).columns
 
 
 def test_cli_with_scores(
@@ -211,7 +212,7 @@ def test_cli_with_scores(
     cli.main([
         '--data-folder', str(tmp_path / 'out'), '--jcs', '--martin-quinn',
         str(martin_quinn), '--scores-folder', str(tmp_path / 'scores')])
-    roster = pd.read_csv(tmp_path / 'out' / 'roster_by_appointment.csv')
+    roster = pd.read_csv(tmp_path / 'out' / 'judge_appointment_roster.csv')
     assert roster.loc[roster['nid'] == 112, 'mq_terms'].iloc[0] == 3
     assert roster['jcs'].notna().any()
     assert computed['martin_quinn'] == martin_quinn
@@ -223,3 +224,59 @@ def calls_files(computed: dict[str, Any]) -> pathlib.Path:
     folders = {files[kind].parent for kind in ('service', 'demographics', 'career')}
     assert len(folders) == 1
     return folders.pop()
+
+
+def test_add_jcs_technique(requests: list[str], roster: pd.DataFrame, computed: dict[str, Any]) -> None:
+    dataset = amos.Dataset.create(roster)
+    scored = fjc_biographies.AddJcs().apply(dataset).data
+    assert len(scored) == len(roster)
+    assert scored.loc[scored['nid'] == 101, 'jcs'].iloc[0] == 0.101
+    # An appointment without a score has none.
+    assert pd.isna(scored.loc[(scored['nid'] == 107) & (scored['sequence'] == 2), 'jcs'].iloc[0])
+    assert dataset.history[-1]['matched'] == len(roster) - 1
+    # A roster with a row for each judge gets a numbered score for each
+    # appointment, and keeps its form.
+    judges = amos.Dataset.create(fjc_biographies.ReshapeByJudge().shape(roster))
+    by_judge = fjc_biographies.AddJcs().apply(judges).data.set_index('nid')
+    assert by_judge.loc[108, 'jcs_2'] == 0.108
+    assert 'jcs' not in by_judge.columns and by_judge.index.is_unique
+    # The scores can come from a table instead.
+    table = pd.DataFrame({'nid': [101], 'sequence': [1], 'jcs': [0.5]})
+    given = fjc_biographies.AddJcs().apply(amos.Dataset.create(roster), source = table).data
+    assert given.loc[given['nid'] == 101, 'jcs'].iloc[0] == 0.5
+    assert given['jcs'].notna().sum() == 1
+
+
+def test_published_jcs(
+    requests: list[str],
+    roster: pd.DataFrame,
+    computed: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch) -> None:
+    used: dict[str, Any] = {}
+
+    def use_published(scored: pd.DataFrame, terms: pd.DataFrame, checks: Any, threshold: float) -> tuple[pd.DataFrame, pd.DataFrame]:
+        used['threshold'] = threshold
+        scored = scored.assign(jcs_source = 'computed')
+        scored.loc[scored['nid'] == 101, ['jcs', 'jcs_source']] = [-0.5, 'Epstein et al.']
+        return scored, terms
+
+    monkeypatch.setattr(jcs.verify, 'use_published', use_published)
+    scored = fjc_biographies.AddJcs().apply(amos.Dataset.create(roster), source = 'published').data
+    lynch = scored[scored['nid'] == 101].iloc[0]
+    assert (lynch['jcs'], lynch['jcs_source']) == (-0.5, 'Epstein et al.')
+    # Every published score is used, and the published files are downloaded.
+    assert used['threshold'] == 0.0
+    downloaded = [kinds for kinds, _ in computed['downloads']]
+    assert {'jcs_judges', 'jcs_justices', 'boyd'} <= set(downloaded)
+    # The function adds the source after the score.
+    columns = list(fjc_biographies.add_jcs(roster, published = True).columns)
+    assert columns.index('jcs_source') == columns.index('jcs') + 1
+    with pytest.raises(ValueError, match = 'published'):
+        fjc_biographies.run(jcs = 'neither')
+
+
+def test_add_mq_technique(requests: list[str], roster: pd.DataFrame, martin_quinn: pathlib.Path) -> None:
+    scored = fjc_biographies.AddMq().apply(amos.Dataset.create(roster), martin_quinn = martin_quinn).data
+    marsh = scored[scored['nid'] == 112].iloc[0]
+    assert (marsh['mq_first'], marsh['mq_last'], marsh['mq_terms']) == (0.5, 1.5, 3)
+    assert scored.loc[scored['nid'] != 112, MQ_COLUMNS].isna().all(axis = None)

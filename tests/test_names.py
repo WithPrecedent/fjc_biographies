@@ -74,13 +74,19 @@ def test_add_permutations() -> None:
 
 def test_roster_has_permutations() -> None:
     files = tables()
-    roster = fjc_biographies.build_roster(files['service'], files['demographics'], files['career'])
+    plain = fjc_biographies.build_roster(files['service'], files['demographics'], files['career'])
+    # The names are optional: a roster has them only when they are added.
+    assert not set(names.columns()) & set(plain.columns)
+    roster = fjc_biographies.AddNameVariations().munge(plain)
     assert set(names.columns()) <= set(roster.columns)
-    by_judge = fjc_biographies.roster_by_judge(roster)
+    # Adding them again writes them again.
+    assert list(fjc_biographies.AddNameVariations().munge(roster).columns) == list(roster.columns)
+    by_judge = fjc_biographies.ReshapeByJudge().shape(roster)
     # The names describe the judge, so they are not numbered.
     assert 'name_first_last' in by_judge.columns
     assert 'name_first_last_1' not in by_judge.columns
     # A judge who is not in the file of demographics has none.
-    missing = fjc_biographies.build_roster(files['service'], files['demographics'].iloc[1:])
+    missing = fjc_biographies.AddNameVariations().munge(
+        fjc_biographies.build_roster(files['service'], files['demographics'].iloc[1:]))
     assert missing.loc[missing['nid'] == 101, names.columns()].isna().all(axis = None)
     assert pd.api.types.is_string_dtype(roster['name_first_last'])

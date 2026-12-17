@@ -4,11 +4,35 @@ All notable changes to this project will be documented in this file.
 
 <!-- insertion marker -->
 
-## Unreleased
+## 0.2.0
 
-* Renames the built-in rulebook from "judges" (`instructions/judges.csv`) to
-  "employment" (`instructions/employment.csv`), which is now the default
-  `rulebook` and `--rulebook`.
+* Builds `fjc-biographies` on [amos](https://github.com/WithPrecedent/amos)
+  (0.11.2 or later, without its optional extras) and adds amos techniques for
+  rosters, which a settings file can name: `parse_career`, `filter_circuits`,
+  `filter_dates`, `filter_level`, `add_name_variations`, `add_jcs`, `add_mq`,
+  `reshape_by_appointment`, `reshape_by_judge`, `save_by_appointment`, and
+  `save_by_judge`.
+* `add_jcs` (the technique and the function) can use the published Judicial
+  Common Space scores (and Boyd's for district judges) where there are any,
+  with `jcs_source` saying which each score is (`--jcs published`).
+  `jcs_scores` and `mq_scores` return the tables of scores.
+* Codes careers with amos's rulebooks (`ParseCareer`) in place of
+  fjc-biographies' own, so `Rulebook`, `code_careers`, the `rules` module,
+  and `build_roster`'s `rulebook` are removed. The built-in rulebook is
+  renamed from "judges" (`instructions/judges.csv`) to "employment"
+  (`instructions/employment.csv`). `--rulebook` is now `--rules`.
+* The ways of writing judges' names are optional (`AddNameVariations`,
+  `--names`), so `build_roster` no longer adds them.
+* `roster_by_judge` is replaced by `ReshapeByJudge`, and
+  `ReshapeByAppointment` undoes it.
+* The roster files are renamed `judge_appointment_roster.csv` (was
+  `roster_by_appointment.csv`) and `judge_roster.csv` (was
+  `roster_by_judge.csv`), and `run` returns them by those names.
+* Updates to the latest snickerdoodle template: tests on Python 3.15, and
+  API documentation of only the public objects, each under the name that
+  users import it by.
+* Drops the "Similar Projects" and "Acknowledgments" sections of the README
+  and adds a table of the techniques.
 
 ## 0.1.0
 
